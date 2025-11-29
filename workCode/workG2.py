@@ -1,0 +1,232 @@
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+from tqdm import tqdm
+
+import workF1
+import workF2
+import workF3
+
+
+def weighted_linear_combination(recommended_indices_workF1, recommended_indices_workF2, recommended_indices_workF3, WF1,
+                                WF2, WF3, top_n):
+    # Create dictionary to summarize ISBN and weighted recommendation index
+    isbn_scores = {}
+
+    # Iterate through each list and apply weights
+    for isbn, score in recommended_indices_workF1:
+        if isbn in isbn_scores:
+            isbn_scores[isbn] += score * WF1
+        else:
+            isbn_scores[isbn] = score * WF1
+
+    for isbn, score in recommended_indices_workF2:
+        if isbn in isbn_scores:
+            isbn_scores[isbn] += score * WF2
+        else:
+            isbn_scores[isbn] = score * WF2
+
+    for isbn, score in recommended_indices_workF3:
+        if isbn in isbn_scores:
+            isbn_scores[isbn] += score * WF3
+        else:
+            isbn_scores[isbn] = score * WF3
+
+    # Convert dictionary to list and sort by recommendation index descending order
+    sorted_books = sorted(isbn_scores.items(), key=lambda x: x[1], reverse=True)
+
+    # Select the top_n ISBNs
+    top_isbns = [isbn for isbn, _ in sorted_books[:top_n]]
+
+    return top_isbns
+
+
+def main():
+    print("\nStarting...\n")
+    books_path = 'BX-Books.csv'
+    ratings_path = 'BX-Ratings.csv'
+    users_path = '7p.csv'
+    test_size = 0.2
+    random_state = 42
+    train_data, test_data, books, full_data = workF3.load_and_split_data2(books_path, ratings_path,
+                                                              users_path, test_size=test_size,
+                                                              random_state=random_state)
+
+    # ------------------------------
+    user_item_matrix, user_indices, item_indices = workF1.create_user_item_matrix(train_data)
+    similarity_matrix = workF1.calculate_similarity(user_item_matrix)
+
+    # ------------------------------
+
+    # Data preprocessing
+    books = workF2.data_preprocessing(books)
+    # Create TF-IDF matrix
+    tfidf_matrix = workF2.get_TF_IDF_matrix(books)
+    # Create a cosine similarity matrix
+    cosine_sim = workF2.get_cos_simi_matrix(tfidf_matrix)
+    # Create book index mapping
+    book_indices = workF2.get_book_index_map(books)
+    # Split the data into training set and test set
+    train_ratings = train_data
+    test_ratings = test_data
+
+    data = []
+
+    threshold = 7
+    re_threshold = 7
+    top_n = 10
+    WF1 = 1
+    WF2 = 0
+    WF3 = 0
+
+    steps = 11
+    for WF1 in tqdm(np.linspace(0, 1, steps), desc='Find the best combination of weights'):
+        WF2 = 1 - WF1 # Make sure the sum of the weights is 1
+
+        WF1 = 1
+        WF2 = 0
+        WF3 = 0
+
+        # Make sure all weights are non-negative
+        if WF2 >= 0:
+            # Perform evaluation logic here
+            print(f"WF1: {WF1:.2f}, WF2: {WF2:.2f}, WF3: {WF3:.2f}")
+
+            TP, FP, FN, TN = 0, 0, 0, 0
+
+            # *************************************
+            all_books = pd.Series(item_indices).unique()
+            test_data = pd.DataFrame(test_data)
+            user_index_map = {user_id: index for index, user_id in enumerate(user_indices)}
+            valid_user_indices = test_data[test_data['User-ID'].isin(user_indices)]['User-ID'].unique()
+            invalid_user_indices = test_data[~test_data['User-ID'].isin(user_indices)]['User-ID'].unique()
+            # *************************************
+            test_ratings = pd.DataFrame(test_ratings)
+            train_ratings = pd.DataFrame(train_ratings)
+            filtered_test_ratings = test_ratings[test_ratings['Book-Rating'] >= threshold]
+            filtered_train_ratings = train_ratings[train_ratings['Book-Rating'] >= re_threshold]
+            grouped_filtered_test_ratings = filtered_test_ratings.groupby('User-ID')['ISBN'].apply(list)
+            grouped_filtered_train_ratings = filtered_train_ratings.groupby('User-ID')['ISBN'].apply(list)
+            all_isbns_count = len(books['ISBN'])
+            # *************************************
+            filtered_test_ratings = test_data[test_data['Book-Rating'] >= threshold]
+            grouped_filtered_test_ratings = filtered_test_ratings.groupby('User-ID')['ISBN'].apply(list)
+            # *************************************
+
+            # Handle valid users
+            for user_id in tqdm(valid_user_indices, desc='Calculate performance metrics (effective user ratings)'):
+                user_index = user_index_map[user_id]
+                actual_data = test_data[test_data['User-ID'] == user_id]
+                highly_rated_books = actual_data[actual_data['Book-Rating'] >= threshold]
+                actual_likes = (actual_data['Book-Rating'].values >= threshold)
+
+                actual_likes_old = grouped_filtered_train_ratings.get(user_id, [])
+
+                user_info = {
+                    'Closest Country': test_data.loc[test_data['User-ID'] == user_id, 'Closest Country'].iloc[0],
+                    'Closest Common State':
+                        test_data.loc[test_data['User-ID'] == user_id, 'Closest Common State'].iloc[0],
+                    'Closest Common City':
+                        test_data.loc[test_data['User-ID'] == user_id, 'Closest Common City'].iloc[0],
+                    'Age Group': test_data.loc[test_data['User-ID'] == user_id, 'Age Group'].iloc[0]
+                }
+                # --------------------------------------------------------------
+                recommended_indices_workF1 = workF1.recommend_books4(user_index, user_item_matrix,
+                                                                     similarity_matrix, item_indices, top_n)
+                recommended_indices_workF2 = []
+                recommended_indices_workF3 = []
+                recommended_indices = weighted_linear_combination(recommended_indices_workF1,
+                                                                  recommended_indices_workF2,
+                                                                  recommended_indices_workF3,
+                                                                  WF1, WF2, WF3, top_n)
+
+                recommended_likes = np.isin(actual_data['ISBN'].values, recommended_indices)
+
+
+                recommended_indices2 = workF1.recommend_books(user_index, user_item_matrix,
+                                                                     similarity_matrix, top_n)
+                recommended_books2 = item_indices[recommended_indices2]
+                recommended_likes2 = np.isin(actual_data['ISBN'].values, recommended_books2)
+
+                print(recommended_indices2)
+                print(recommended_books2)
+                print(recommended_indices_workF1)
+                print(recommended_indices)
+                print(recommended_likes)
+                print(actual_likes)
+
+                TP += np.sum(actual_likes & recommended_likes)
+                FP += np.sum(~actual_likes & recommended_likes)
+                FN += np.sum(actual_likes & ~recommended_likes)
+                TN += np.sum(~actual_likes & ~recommended_likes)
+
+                print(TP, FP, FN, TN)
+
+            # Handle invalid users
+            for user_id in tqdm(invalid_user_indices, desc='Compute performance index (invalid user rating)'):
+                actual_data = test_data[test_data['User-ID'] == user_id]
+                highly_rated_books = actual_data[actual_data['Book-Rating'] >= threshold]
+                actual_likes = set(highly_rated_books['ISBN'])
+
+                actual_likes_old = grouped_filtered_train_ratings.get(user_id, [])
+
+                user_info = {
+                    'Closest Country': test_data.loc[test_data['User-ID'] == user_id, 'Closest Country'].iloc[0],
+                    'Closest Common State':
+                        test_data.loc[test_data['User-ID'] == user_id, 'Closest Common State'].iloc[0],
+                    'Closest Common City':
+                        test_data.loc[test_data['User-ID'] == user_id, 'Closest Common City'].iloc[0],
+                    'Age Group': test_data.loc[test_data['User-ID'] == user_id, 'Age Group'].iloc[0]
+                }
+                # --------------------------------------------------------------
+                recommended_indices_workF1 = []
+                recommended_indices_workF2 = []
+                recommended_indices_workF3 = []
+                recommended_indices = weighted_linear_combination(recommended_indices_workF1,
+                                                                  recommended_indices_workF2,
+                                                                  recommended_indices_workF3,
+                                                                  WF1, WF2, WF3, top_n)
+                recommended_likes = set(recommended_indices)
+                TP += len(recommended_likes & actual_likes)  # Recommend and like
+                FP += len(recommended_likes - actual_likes)  # Recommend but don't like it
+                FN += len(actual_likes - recommended_likes)  # Not recommended but like it
+                TN = all_isbns_count - len(recommended_likes | actual_likes)
+
+            # -################################
+
+            precision = TP / (TP + FP) if TP + FP > 0 else 0
+            recall = TP / (TP + FN) if TP + FN > 0 else 0
+            accuracy = (TP + TN) / (TP + FP + FN + TN) if TP + FP + FN + TN > 0 else 0
+            # ---------------------------------------------------------
+
+            print(f"weight: WF1: {WF1}, WF2: {WF2}, WF3: {WF3}")
+            print(f"Precision: {precision}, Recall: {recall}, Accuracy: {accuracy}")
+            print(f"TP: {TP}, FP: {FP}, FN: {FN}, TN: {TN}")
+            f_score = workF1.f_measure(tp=TP, fp=FP, fn=FN, beta=1.0)
+            print(f"Calculated F-Score: {f_score}")
+            input()
+            data.append({
+                'Random State': random_state,
+                'Test Size': test_size,
+                'Threshold': threshold,
+                'Re-threshold': re_threshold,
+                'Top N': top_n,
+                'WF1': WF1,
+                'WF2': WF2,
+                'WF3': WF3,
+                'Precision': precision,
+                'Recall': recall,
+                'Accuracy': accuracy,
+                'TP': TP,
+                'FP': FP,
+                'FN': FN,
+                'TN': TN,
+                'F-Score': f_score
+            })
+# Create a DataFrame in one go using a list
+    results_df = pd.DataFrame(data)
+
+    results_df.to_csv('evaluation_results.csv', index=False)
+
+
+main()
